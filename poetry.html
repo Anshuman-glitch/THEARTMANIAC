@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Solitary Verse - Poetry Collection</title>
+    <!-- Load Tailwind CSS via CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Use Inter font family and set up a dark mode theme -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d1117; /* Dark background */
+        }
+        /* Style for the poem content to preserve line breaks from the textarea */
+        .whitespace-pre-wrap {
+            white-space: pre-wrap;
+        }
+    </style>
+    
+    <!-- Firebase Imports and Setup -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global state for Firebase objects and user ID
+        window.app = null;
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        // Helper to get Firestore collection path for public data
+        const getPoemCollectionRef = () => {
+            // Path for public, shared data: /artifacts/{appId}/public/data/poems
+            const path =` /artifacts/${window.appId}/public/data/poems`;
+            return collection(window.db, path);
+        };
+
+        const initFirebase = async () => {
+            try {
+                // Initialize Firebase App
+                const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+                window.app = initializeApp(firebaseConfig);
+                window.db = getFirestore(window.app);
+                window.auth = getAuth(window.app);
+                
+                // Set Firestore log level to Debug
+                setLogLevel('debug'); 
+
+                // Handle Authentication
+                const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+                if (initialAuthToken) {
+                    await signInWithCustomToken(window.auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(window.auth);
+                }
+
+                window.userId = window.auth.currentUser?.uid || crypto.randomUUID();
+                document.getElementById('user-id-display').textContent = User ID: ${window.userId};
+                
+                // Once authenticated, start listening for poems
+                setupPoemListener();
+                
+            } catch (error) {
+                console.error("Error initializing Firebase or signing in:", error);
+                window.userId = crypto.randomUUID(); // Fallback ID
+                document.getElementById('poem-list').innerHTML = <p class="text-red-400 text-center mt-10">Could not load poems. Please check console for details.</p>;
+                document.getElementById('user-id-display').textContent = User ID (Error): `${window.userId}`;
+            }
+        };
+
+        // Function to listen for real-time updates using onSnapshot
+        window.setupPoemListener = () => {
+            if (!window.db) return;
+            
+            const poemsRef = getPoemCollectionRef();
+            const q = query(poemsRef);
+
+            onSnapshot(q, (snapshot) => {
+                const poems = [];
+                snapshot.forEach((doc) => {
+                    poems.push({ id: doc.id, ...doc.data() });
+                });
+                renderPoems(poems);
+            }, (error) => {
+                console.error("Error fetching poems:", error);
+                document.getElementById('poem-list').innerHTML = <p class="text-red-400 text-center mt-10">Failed to fetch poems in real-time. (Check Console)</p>;
+            });
+        };
+
+        // Function to render poems dynamically
+        window.renderPoems = (poems) => {
+            const listContainer = document.getElementById('poem-list');
+            listContainer.innerHTML = ''; // Clear existing poems
+            
+            if (poems.length === 0) {
+                listContainer.innerHTML = `
+                    <p class="text-gray-500 text-center italic mt-10">
+                        No poems uploaded yet. Be the first to share your verse!
+                    </p>
+                `;
+                return;
+            }
+
+            // Sort poems by ID (a proxy for creation time since we can't use orderBy easily)
+            poems.sort((a, b) => (b.id > a.id) ? 1 : -1);
+
+            poems.forEach(poem => {
+                const poemElement = document.createElement('article');
+                poemElement.className = "bg-gray-800 p-6 rounded-xl shadow-xl border border-gray-700 mb-8 transition transform hover:scale-[1.005]";
+                
+                // Use a different color if the current user is the author
+                const authorColor = poem.userId === window.userId ? 'text-blue-400' : 'text-gray-500';
+
+                poemElement.innerHTML = `
+                    <h2 class="text-3xl font-bold text-teal-400 mb-3 border-b border-gray-600 pb-2">
+                        ${poem.title}
+                    </h2>
+                    <div class="text-lg text-gray-300 leading-relaxed whitespace-pre-wrap mb-4">
+                        ${poem.content.replace(/\n/g, '<br>')}
+                    </div>
+                    <p class="mt-4 text-right text-sm font-medium ${authorColor}">
+                        — ${poem.author} 
+                        ${poem.userId === window.userId ? '<span class="text-teal-600">(You)</span>' : ''}
+                    </p>
+                `;
+                listContainer.appendChild(poemElement);
+            });
+        };
+
+        // Function to handle form submission
+        window.submitPoem = async (event) => {
+            event.preventDefault();
+            
+            const form = event.target;
+            const title = form.elements.poemTitle.value.trim();
+            const content = form.elements.poemContent.value.trim();
+            let author = form.elements.poemAuthor.value.trim() || 'Anonymous';
+            
+            const submitButton = document.getElementById('submit-btn');
+            submitButton.disabled = true;
+            submitButton.innerHTML = '<svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-white inline" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> Sharing...';
+
+            if (!title || !content) {
+                alertBox('Please provide a title and content for your poem.', 'error');
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'Share Your Verse';
+                return;
+            }
+
+            if (!window.db) {
+                alertBox('Database not ready. Try again in a moment.', 'error');
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'Share Your Verse';
+                return;
+            }
+
+            try {
+                const newPoem = {
+                    title: title,
+                    content: content,
+                    author: author,
+                    userId: window.userId,
+                    timestamp: new Date().toISOString(),
+                };
+
+                await addDoc(getPoemCollectionRef(), newPoem);
+
+                form.reset(); // Clear form on success
+                alertBox('Poem successfully shared!', 'success');
+                
+            } catch (e) {
+                console.error("Error adding document: ", e);
+                alertBox('Failed to share poem. Check the console for errors.', 'error');
+            } finally {
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'Share Your Verse';
+            }
+        };
+        
+        // Custom Alert Box function (replaces alert())
+        window.alertBox = (message, type) => {
+            const box = document.getElementById('message-box');
+            box.textContent = message;
+            box.className = 'fixed top-4 right-4 p-4 rounded-lg shadow-xl text-white z-50 transition-transform duration-500 transform';
+            
+            if (type === 'success') {
+                box.classList.add('bg-green-600', 'translate-x-0');
+            } else if (type === 'error') {
+                box.classList.add('bg-red-600', 'translate-x-0');
+            }
+            
+            // Auto hide after 3 seconds
+            setTimeout(() => {
+                box.classList.remove('translate-x-0');
+                box.classList.add('translate-x-full');
+            }, 3000);
+            
+            // Re-hide completely
+            setTimeout(() => {
+                box.className = 'hidden';
+            }, 3500);
+        };
+
+        window.onload = initFirebase;
+    </script>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4 sm:p-8">
+
+    <!-- Floating Message Box (Alerts/Notifications) -->
+    <div id="message-box" class="hidden"></div>
+    
+    <!-- Header Section: Title and Description -->
+    <header class="text-center mb-8 w-full max-w-4xl">
+        <!-- Title -->
+        <h1 class="text-5xl sm:text-7xl font-extrabold text-transparent bg-clip-text 
+                   bg-gradient-to-r from-blue-400 to-purple-500 mb-4 
+                   tracking-tight transition duration-500 hover:scale-[1.01]">
+            The Solitary Verse
+        </h1>
+        
+        <!-- Description -->
+        <p class="text-xl sm:text-2xl text-gray-300 font-light italic mb-4">
+            A quiet harbor for words that drift in the twilight.
+        </p>
+
+        <!-- User ID Display (Crucial for multi-user apps) -->
+        <p id="user-id-display" class="text-xs text-gray-500 font-mono"></p>
+
+    </header>
+
+    <!-- Submission Form Section -->
+    <section class="w-full max-w-2xl mb-12">
+        <div class="bg-gray-900 p-6 sm:p-8 rounded-xl shadow-xl border border-purple-700/50">
+            <h2 class="text-2xl font-semibold text-purple-400 mb-4">Share Your Verse</h2>
+            
+            <form id="poem-form" onsubmit="submitPoem(event)" class="space-y-4">
+                <div>
+                    <label for="poemTitle" class="block text-sm font-medium text-gray-300 mb-1">Poem Title</label>
+                    <input type="text" id="poemTitle" name="poemTitle" required 
+                           class="w-full p-3 bg-gray-700 text-white rounded-lg border border-gray-600 focus:border-blue-500 focus:ring-blue-500 transition shadow-inner"
+                           placeholder="E.g., Ode to the Unseen Clock">
+                </div>
+
+                <div>
+                    <label for="poemAuthor" class="block text-sm font-medium text-gray-300 mb-1">Your Name (Optional)</label>
+                    <input type="text" id="poemAuthor" name="poemAuthor"
+                           class="w-full p-3 bg-gray-700 text-white rounded-lg border border-gray-600 focus:border-blue-500 focus:ring-blue-500 transition shadow-inner"
+                           placeholder="Defaults to Anonymous">
+                </div>
+                
+                <div>
+                    <label for="poemContent" class="block text-sm font-medium text-gray-300 mb-1">Poem Content</label>
+                    <textarea id="poemContent" name="poemContent" rows="8" required 
+                              class="w-full p-3 bg-gray-700 text-white rounded-lg border border-gray-600 focus:border-blue-500 focus:ring-blue-500 transition shadow-inner"
+                              placeholder="Type your poem here, line by line."></textarea>
+                </div>
+                
+                <button type="submit" id="submit-btn" 
+                        class="w-full py-3 px-6 bg-purple-600 text-white font-semibold rounded-lg shadow-md hover:bg-purple-700 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-opacity-75 transition duration-300 disabled:opacity-50 flex items-center justify-center">
+                    Share Your Verse
+                </button>
+            </form>
+        </div>
+    </section>
+
+    <!-- Main Content Area: Dynamic Poem List -->
+    <main class="w-full max-w-2xl">
+        <h2 class="text-3xl font-bold text-teal-300 mb-6 border-b border-gray-700 pb-2">Community Submissions</h2>
+        <!-- This container will be populated by JavaScript from Firestore -->
+        <div id="poem-list">
+            <p class="text-gray-500 text-center italic mt-10">Loading poems...</p>
+        </div>
+    </main>
+    
+    <!-- Footer/Placeholder Navigation -->
+    <footer class="mt-16 text-center text-gray-500 text-sm w-full max-w-4xl border-t border-gray-700 pt-4">
+        <a href="#" class="hover:text-purple-400 transition duration-300 mx-2">Archive</a> | 
+        <a href="#" class="hover:text-purple-400 transition duration-300 mx-2">About the Author</a> |
+        <span class="mx-2 text-purple-400">Submission Form Above</span>
+    </footer>
+
+</body>
+</html>
